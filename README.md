@@ -3062,3 +3062,311 @@ Schedule Higher-Priority Pod
 ---
 
 **Learning Note:** Pod Priority and Preemption are important Kubernetes scheduling concepts, particularly in production EKS clusters where critical workloads such as payment services and customer-facing APIs should receive scheduling preference over non-critical workloads.
+
+# KEDA – Kubernetes Event-Driven Autoscaling
+
+## 1. What is KEDA?
+
+**KEDA stands for Kubernetes Event-Driven Autoscaling.**
+
+KEDA is an open-source Kubernetes component that automatically scales application Pods based on events or external metrics.
+
+Examples of event sources:
+
+- AWS SQS queue messages
+- Azure Service Bus messages
+- Kafka messages
+- RabbitMQ messages
+- Prometheus metrics
+- Number of pending jobs
+
+**In simple terms:**
+
+KEDA increases or decreases the number of application Pods depending on how much work is waiting to be processed.
+
+### Why do we need KEDA?
+
+Imagine an application that processes messages from an AWS SQS queue.
+
+During normal hours, there may be only 10 messages waiting.
+
+During peak hours, 10,000 messages may arrive.
+
+Without autoscaling, you might keep 5 Pods running all the time, even when there is very little work.
+
+With KEDA:
+
+- Low message count → Fewer Pods.
+- High message count → More Pods.
+- No messages → Potentially zero Pods.
+
+This helps save infrastructure costs while responding to workload demand.
+
+---
+
+## 2. How Does KEDA Work?
+
+KEDA works together with Kubernetes **Horizontal Pod Autoscaler (HPA)**.
+
+### Scaling workflow
+
+1. KEDA monitors an external event source, such as an SQS queue.
+2. It checks how many messages are waiting.
+3. KEDA exposes the event metric to Kubernetes HPA.
+4. HPA calculates how many Pods are required.
+5. Kubernetes creates or removes Pods.
+6. When there are no messages, KEDA can scale the application to zero.
+
+### Important concept
+
+- KEDA handles scaling between zero and one Pod.
+- HPA generally handles scaling between one and multiple Pods.
+
+---
+
+## 3. KEDA Architecture – Important Components
+
+| Component | Responsibility |
+|---|---|
+| KEDA Operator | Monitors event sources and manages scaling |
+| Metrics Server | Exposes external metrics to HPA |
+| Scaler | Connects KEDA to sources such as Kafka, SQS and RabbitMQ |
+| ScaledObject | Defines which application to scale and its triggers |
+| ScaledJob | Creates Kubernetes Jobs based on events |
+| TriggerAuthentication | Provides credentials to access event sources securely |
+
+KEDA uses Kubernetes Custom Resource Definitions (CRDs) to define scaling behavior.
+
+### What is ScaledObject?
+
+A ScaledObject is a KEDA custom resource that defines:
+
+- Which Deployment should be scaled.
+- Minimum number of replicas.
+- Maximum number of replicas.
+- Event source.
+- Scaling threshold.
+
+### What is ScaledJob?
+
+ScaledJob is used when you want KEDA to create Kubernetes Jobs based on incoming events.
+
+Example: Creating separate Jobs to process incoming batch tasks.
+
+---
+
+## 4. Example: KEDA with AWS SQS
+
+Suppose you have an application that processes orders.
+
+Architecture:
+
+```text
+        AWS SQS Queue
+        10,000 Messages
+               |
+               v
+             KEDA
+     Monitors Queue Length
+               |
+               v
+         Kubernetes HPA
+      Calculates Replicas
+               |
+               v
+       Order Processor
+          Deployment
+               |
+       +-------+-------+
+       |       |       |
+      Pod 1   Pod 2   Pod 3
+```
+
+### Example configuration
+
+Suppose we configure:
+
+- Minimum Pods: 0
+- Maximum Pods: 20
+- Target messages per Pod: 100
+
+If the queue contains 1,000 messages, HPA may calculate approximately 10 Pods based on this target.
+
+When the queue becomes empty, KEDA can scale the Deployment back to zero.
+
+The actual replica count also depends on polling intervals, cooldown settings, activation thresholds and other scaling policies.
+
+---
+
+## 5. Example KEDA YAML
+
+This is a simplified example of a ScaledObject for AWS SQS.
+
+```yaml
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+
+metadata:
+  name: order-processor-scaler
+
+spec:
+  scaleTargetRef:
+    name: order-processor
+
+  minReplicaCount: 0
+  maxReplicaCount: 20
+
+  triggers:
+    - type: aws-sqs-queue
+
+      metadata:
+        queueURL: https://sqs.us-east-1.amazonaws.com/123456789/orders
+        queueLength: "100"
+        awsRegion: us-east-1
+```
+
+### Understanding the important fields
+
+| Field | Meaning |
+|---|---|
+| `scaleTargetRef` | Deployment that KEDA should scale |
+| `minReplicaCount` | Minimum number of Pods |
+| `maxReplicaCount` | Maximum number of Pods |
+| `type` | Event source (AWS SQS) |
+| `queueLength` | Target messages per Pod |
+
+**Important:** AWS authentication must also be configured separately. For example, use TriggerAuthentication with IAM Roles for Service Accounts (IRSA) or EKS Pod Identity.
+
+---
+
+## 6. KEDA vs HPA vs VPA vs Cluster Autoscaler vs Karpenter
+
+This is an important comparison for DevOps engineers.
+
+| Tool | What does it scale? | Based on |
+|---|---|---|
+| HPA | Number of Pods | CPU, memory or custom metrics |
+| VPA | CPU and memory requests | Resource usage |
+| KEDA | Number of Pods | Events and external metrics |
+| Cluster Autoscaler | Number of worker nodes | Unschedulable Pods |
+| Karpenter | Worker nodes | Pending Pod requirements and infrastructure constraints |
+
+### Remember:
+
+- **HPA:** Scale Pods based on metrics.
+- **VPA:** Adjust Pod resource requirements.
+- **KEDA:** Scale Pods based on events.
+- **Cluster Autoscaler:** Add or remove worker nodes.
+- **Karpenter:** Dynamically provision and consolidate worker nodes.
+
+### How KEDA and Karpenter work together
+
+Imagine your SQS queue suddenly receives 10,000 messages.
+
+1. KEDA detects the increase in queue messages.
+2. KEDA exposes the external metric to HPA.
+3. HPA increases the number of application Pods.
+4. Existing EKS worker nodes may not have enough capacity.
+5. Some Pods remain Pending.
+6. Karpenter detects the pending Pods.
+7. Karpenter provisions additional EC2 instances.
+8. Kubernetes schedules the Pods onto the new nodes.
+
+This creates an automated scaling solution at both application and infrastructure levels.
+
+---
+
+## 7. KEDA vs HPA
+
+| Feature | HPA | KEDA |
+|---|---|---|
+| Full form | Horizontal Pod Autoscaler | Kubernetes Event-Driven Autoscaling |
+| Primary purpose | Pod autoscaling | Event-driven Pod autoscaling |
+| CPU-based scaling | Yes | Supported through compatible metrics |
+| Memory-based scaling | Yes | Supported through compatible metrics |
+| SQS-based scaling | Requires external metrics integration | Built-in scaler |
+| Kafka-based scaling | Requires external metrics integration | Built-in scaler |
+| Scale to zero | Not natively supported for normal HPA operation | Yes, with supported event triggers |
+
+**Key point:** KEDA complements Kubernetes HPA. It does not simply replace HPA.
+
+---
+
+## 8. When Should We Use KEDA?
+
+Good use cases include:
+
+1. Background job processing.
+2. Microservices consuming messages from queues.
+3. Kafka event processing.
+4. Scheduled or batch workloads.
+5. Serverless-style applications running on Kubernetes.
+
+### When is scale-to-zero useful?
+
+Consider an application that processes messages only during business hours.
+
+Instead of keeping Pods running 24/7:
+
+- No messages → 0 Pods.
+- Messages arrive → Pods start.
+- More messages arrive → More Pods.
+- Queue becomes empty → Pods scale down.
+
+This can reduce infrastructure costs.
+
+**Important limitation:** CPU and memory triggers alone cannot provide scale-from-zero behavior because there are no application Pods running to generate those metrics. An external event trigger must remain available for KEDA to monitor.
+
+---
+
+## 9. KEDA vs Kubecost vs CAST AI
+
+These tools have different responsibilities.
+
+| Tool | Main responsibility |
+|---|---|
+| KEDA | Event-driven application autoscaling |
+| Kubecost | Kubernetes cost monitoring and allocation |
+| CAST AI | Kubernetes cost and infrastructure optimization |
+
+Example:
+
+- KEDA: Increase Pods when SQS messages increase.
+- Kubecost: Show how much those Pods and namespaces cost.
+- CAST AI: Optimize workload resources and worker-node infrastructure.
+
+These tools can complement each other.
+
+---
+
+## 10. Summary
+
+| Concept | Explanation |
+|---|---|
+| KEDA | Kubernetes Event-Driven Autoscaling |
+| Main purpose | Automatically scale Pods based on events |
+| ScaledObject | Scales an existing Kubernetes workload |
+| ScaledJob | Creates Jobs based on events |
+| Scaler | Connects KEDA to an event source |
+| HPA integration | Handles scaling from one to multiple Pods |
+| Scale to zero | Allows workloads to have zero active Pods |
+| AWS example | Scale an order processor based on SQS queue length |
+
+### Interview Question
+
+**Q: What is the difference between HPA and KEDA?**
+
+Answer:
+
+HPA is a native Kubernetes component that scales the number of Pods based on metrics such as CPU and memory.
+
+KEDA is an event-driven autoscaling component that supports external event sources such as AWS SQS, Kafka and RabbitMQ. It integrates with HPA and supports scaling workloads down to zero when appropriate.
+
+---
+
+## Official Documentation
+
+- KEDA: https://keda.sh/
+- KEDA Concepts: https://keda.sh/docs/latest/concepts/
+- AWS SQS Scaler: https://keda.sh/docs/latest/scalers/aws-sqs/
+- Kubernetes HPA: https://kubernetes.io/docs/tasks/run-application/horizontal-pod-autoscale/
