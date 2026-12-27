@@ -2684,3 +2684,381 @@ Operator  = Application-specific automation.
 ---
 
 **Learning Note:** Kubernetes Operators are particularly useful when managing stateful applications such as MySQL, PostgreSQL, MongoDB, and Elasticsearch because these applications require more than simply restarting failed Pods. They require application-aware operational logic.
+
+
+
+# Kubernetes Pod Priority and Preemption
+
+## 1. Introduction
+
+In Kubernetes, **Pod Priority and Preemption** are used to decide which Pods should get preference when cluster resources (CPU and Memory) are insufficient.
+
+The main purpose is to ensure that critical applications get the required resources before less important applications.
+
+### Simple Example
+
+Imagine you have an EKS cluster with two worker nodes.
+
+Each node has limited resources:
+
+- CPU: 4 cores
+- Memory: 8 GB
+
+Now imagine three applications are running:
+
+| Application | Priority | CPU Required |
+|---|---|---|
+| Payment application | High | 2 CPU |
+| Shopping application | Medium | 2 CPU |
+| Logging application | Low | 2 CPU |
+
+Suppose both worker nodes are already running low-priority Pods, and a new critical Payment Pod needs to be scheduled.
+
+But there isn't enough available CPU.
+
+Should Kubernetes allow a low-priority Logging Pod to continue running while the critical Payment Pod remains pending?
+
+Ideally, no!
+
+We want Kubernetes to give preference to the Payment application.
+
+That's why we use Pod Priority and Preemption.
+
+## 2. What is Pod Priority?
+
+Pod Priority tells Kubernetes how important a Pod is compared with other Pods.
+
+We define priority using a Kubernetes object called `PriorityClass`.
+
+### Example Priority Hierarchy
+
+| Application | Priority Value | Importance |
+|---|---:|---|
+| Payment application | 100000 | High |
+| Shopping application | 50000 | Medium |
+| Logging application | 10000 | Low |
+
+**Important:** A higher numerical value means higher priority.
+
+### Step 1: Create PriorityClass
+
+Create a file named `priorityclass.yaml`.
+
+```yaml
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: payment-high-priority
+value: 100000
+globalDefault: false
+description: "High priority for payment applications"
+```
+
+Apply it:
+
+```bash
+kubectl apply -f priorityclass.yaml
+```
+
+### Step 2: Assign PriorityClass to a Pod
+
+Create a file named `payment-pod.yaml`.
+
+```yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: payment-pod
+spec:
+  priorityClassName: payment-high-priority
+  containers:
+    - name: payment
+      image: nginx
+      resources:
+        requests:
+          cpu: "2"
+          memory: "1Gi"
+```
+
+Now Kubernetes knows that this Pod has high priority.
+
+## 3. What is Preemption?
+
+**Preemption means Kubernetes can evict lower-priority Pods to make resources available for a higher-priority Pod.**
+
+### Example
+
+Imagine a worker node has 4 CPU cores.
+
+Currently:
+
+| Pod | Priority | CPU |
+|---|---:|---:|
+| Logging Pod | 10000 | 2 |
+| Shopping Pod | 50000 | 2 |
+| Available CPU | | 0 |
+
+Now a Payment Pod arrives requiring 2 CPU.
+
+There is no available CPU.
+
+What does Kubernetes do?
+
+1. Scheduler checks whether the Payment Pod can fit on any node.
+2. It identifies lower-priority Pods that could be evicted.
+3. It evaluates whether removing those Pods would make enough resources available.
+4. If suitable victims are found, it evicts them.
+5. The Payment Pod can then be scheduled.
+
+### Before Preemption
+
+```text
+Worker Node – 4 CPU
+
++-------------------+-------------------+
+| Logging Pod       | Shopping Pod      |
+| 2 CPU             | 2 CPU              |
+| Low Priority      | Medium Priority   |
++-------------------+-------------------+
+
+Available CPU = 0
+```
+
+### After Preemption
+
+Suppose Kubernetes evicts the Logging Pod.
+
+```text
+Worker Node – 4 CPU
+
++-------------------+-------------------+
+| Payment Pod       | Shopping Pod      |
+| 2 CPU             | 2 CPU              |
+| High Priority     | Medium Priority   |
++-------------------+-------------------+
+
+Payment Pod successfully scheduled.
+```
+
+This process is called **Pod Preemption**.
+
+**Note:** Kubernetes does not automatically kill lower-priority Pods just because they have lower priority. Preemption is considered when a higher-priority Pod cannot be scheduled due to insufficient resources and suitable lower-priority victims exist.
+
+## 4. What Happens to the Evicted Pod?
+
+Suppose Kubernetes evicts the Logging Pod.
+
+Does it disappear permanently?
+
+Not necessarily.
+
+If the Logging Pod is managed by a Deployment:
+
+1. Kubernetes notices that the desired replica count is no longer satisfied.
+2. The Deployment controller creates a replacement Pod.
+3. The replacement Pod waits until sufficient resources are available.
+
+So, the Logging application can recover automatically, although it may experience downtime.
+
+## 5. Difference Between Priority and Preemption
+
+These two terms are related but different.
+
+| Priority | Preemption |
+|---|---|
+| Defines Pod importance | Evicts lower-priority Pods when needed |
+| Uses PriorityClass | Performed by Kubernetes Scheduler |
+| Helps scheduling decisions | Frees resources for higher-priority Pods |
+| Does not itself evict Pods | Can cause lower-priority Pods to be evicted |
+
+## 6. When Do We Use Pod Priority and Preemption?
+
+Real-world examples:
+
+| Application | Suggested Priority |
+|---|---|
+| Payment processing | High |
+| Critical production API | High |
+| Customer-facing frontend | High |
+| Background batch jobs | Medium |
+| Log processing | Low |
+| Development/testing workloads | Low |
+
+This helps protect critical workloads when cluster resources become scarce.
+
+## 7. Important Kubernetes Concepts
+
+### 7.1 PriorityClass
+
+Defines how important a Pod is.
+
+### 7.2 priorityClassName
+
+Assigns a PriorityClass to a Pod.
+
+Example:
+
+```yaml
+spec:
+  priorityClassName: payment-high-priority
+```
+
+### 7.3 Preemption
+
+Allows Kubernetes to evict lower-priority Pods to schedule higher-priority Pods.
+
+### 7.4 Graceful Termination
+
+Kubernetes normally gives an evicted Pod time to terminate gracefully, subject to its termination grace period.
+
+### 7.5 preemptionPolicy
+
+Controls whether a Pod is allowed to preempt lower-priority Pods.
+
+Example:
+
+```yaml
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: payment-priority
+value: 100000
+preemptionPolicy: PreemptLowerPriority
+globalDefault: false
+```
+
+Alternatively:
+
+```yaml
+preemptionPolicy: Never
+```
+
+This means the Pod gets scheduling priority but cannot preempt other Pods.
+
+**Important:** A Pod with `preemptionPolicy: Never` can still be preempted by a higher-priority Pod that is allowed to preempt.
+
+## 8. Useful Kubernetes Commands
+
+### List PriorityClasses
+
+```bash
+kubectl get priorityclass
+```
+
+### Describe a PriorityClass
+
+```bash
+kubectl describe priorityclass payment-high-priority
+```
+
+### Check Pod Priority
+
+```bash
+kubectl get pods -o custom-columns=NAME:.metadata.name,PRIORITY:.spec.priority
+```
+
+### Check Pending Pods
+
+```bash
+kubectl get pods
+```
+
+### Check Scheduling Events
+
+```bash
+kubectl describe pod payment-pod
+```
+
+Look for messages related to:
+
+- Insufficient CPU.
+- Insufficient memory.
+- Preemption.
+- Failed scheduling.
+
+## 9. Priority vs Resource Requests
+
+These concepts should not be confused.
+
+| Resource Requests | Pod Priority |
+|---|---|
+| Defines the minimum resources requested for scheduling | Defines the importance of a Pod |
+| CPU and Memory requirements | Numerical priority value |
+| Used by the scheduler to check resource availability | Used by the scheduler to determine scheduling preference and preemption |
+
+**Example:**
+
+```yaml
+resources:
+  requests:
+    cpu: "2"
+    memory: "1Gi"
+```
+
+This tells Kubernetes that the Pod needs 2 CPU cores and 1 GiB of memory for scheduling.
+
+```yaml
+priorityClassName: payment-high-priority
+```
+
+This tells Kubernetes that the Pod has high scheduling priority.
+
+Both work together during scheduling.
+
+## 10. Real-World Analogy
+
+Think of an emergency room in a hospital.
+
+When a critical patient arrives and beds are full, a less critical patient may be moved to make room.
+
+Kubernetes Pod Priority and Preemption follow a similar concept.
+
+- Priority = Who is more important?
+- Preemption = Make room for the more important Pod by evicting suitable lower-priority Pods.
+
+## 11. Final Takeaway
+
+Remember:
+
+```text
+Pod Priority
+     |
+     v
+Defines how important a Pod is.
+     |
+     v
+Kubernetes Scheduler
+     |
+     v
+Checks available cluster resources.
+     |
+     v
+Insufficient Resources?
+     |
+     v
+Preemption (if suitable victims exist)
+     |
+     v
+Evict Lower-Priority Pods
+     |
+     v
+Schedule Higher-Priority Pod
+```
+
+**Key Points:**
+
+1. PriorityClass defines Pod importance.
+2. Higher numerical values indicate higher priority.
+3. Preemption helps schedule critical Pods when resources are insufficient.
+4. Lower-priority Pods may be evicted.
+5. Controllers such as Deployments can recreate evicted Pods.
+6. `preemptionPolicy: Never` prevents a Pod from preempting other Pods.
+
+## 12. Official Documentation
+
+- [Kubernetes Pod Priority and Preemption](https://kubernetes.io/docs/concepts/scheduling-eviction/pod-priority-preemption/)
+- [Kubernetes Scheduling](https://kubernetes.io/docs/concepts/scheduling-eviction/kube-scheduler/)
+
+---
+
+**Learning Note:** Pod Priority and Preemption are important Kubernetes scheduling concepts, particularly in production EKS clusters where critical workloads such as payment services and customer-facing APIs should receive scheduling preference over non-critical workloads.
